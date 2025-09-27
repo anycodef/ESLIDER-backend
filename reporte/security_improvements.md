@@ -1,39 +1,224 @@
-# Security and Quality Improvements Report
+# Informe de Mejoras de Seguridad y Calidad
 
-This document outlines the security and quality enhancements implemented in the application, following the principles of OWASP and ISO/IEC 12207.
+Este documento describe las mejoras de seguridad y calidad implementadas en la aplicación, siguiendo los principios de OWASP y la norma ISO/IEC 12207. Cada sección incluye una justificación del cambio y fragmentos de código de "antes y después" para mayor claridad.
 
-## 1. Dependency and Vulnerability Management
+---
 
-### Changes Made:
-- **Installed `helmet`:** A middleware that sets various security-related HTTP headers to protect against common attacks like Cross-Site Scripting (XSS), clickjacking, and other well-known vulnerabilities.
-- **Installed `express-rate-limit`:** A middleware to limit repeated requests to public APIs and/or endpoints such as password reset.
-- **Installed `morgan`:** An HTTP request logger middleware for node.js.
+## 1. Seguridad de Autenticación Mejorada
 
-### Rationale:
-- **`helmet`:** Setting secure HTTP headers is a crucial first line of defense. This aligns with **OWASP A05:2021 - Security Misconfiguration**.
-- **`express-rate-limit`:** This helps prevent brute-force attacks on authentication endpoints, aligning with **OWASP A07:2021 - Identification and Authentication Failures**.
-- **`morgan`:** Proper logging is essential for monitoring, troubleshooting, and forensic analysis. This aligns with **OWASP A09:2021 - Security Logging and Monitoring Failures** and **ISO/IEC 12207 (Clause 6.4.3.3 - Software installation and support)**, which emphasizes the need for system monitoring.
+### Cambio 1: Límite de Tasa (Rate Limiting) en las Rutas de Inicio de Sesión
 
-## 2. Enhanced Authentication Security
+- **Archivo Modificado:** `src/routes/login.js`
+- **Cambio:** Se implementó un límite de tasa en las rutas `/login/alumno`, `/login/profesor` y `/login/administrador` para permitir un máximo de 10 intentos de inicio de sesión cada 15 minutos desde una misma dirección IP.
+- **Justificación:** Esto mitiga los ataques de fuerza bruta al evitar que un atacante realice intentos de inicio de sesión ilimitados. Se alinea con **OWASP A07:2021 - Fallos de Identificación y Autenticación**.
 
-### Changes Made:
-- **Rate Limiting on Login Routes:** Implemented rate limiting on `/login/alumno`, `/login/profesor`, and `/login/administrador` to allow a maximum of 10 login attempts per 15 minutes from a single IP address.
-- **Secure Headers with `helmet`:** Integrated `helmet` into the main application file (`src/index.js`) to apply security headers to all responses.
-- **Improved Input Validation:** Strengthened the input validation for `username` and `password` to enforce minimum and maximum length constraints (username: 4-20, password: 8-30 characters).
-- **Secure JWT Implementation:**
-    - Added a 1-hour expiration time to JWTs.
-    - Improved error handling in the `verifyJwt` function to provide specific error messages for expired or invalid tokens, without leaking internal details.
+#### Antes:
+```javascript
+const { Router } = require('express')
+const { validateLoginCredentials } = require('../validators/login')
+const { loginAlumn, loginTeacher, loginAdmin } = require('../controllers/login')
 
-### Rationale:
-- **Rate Limiting:** Mitigates brute-force attacks, as per **OWASP A07:2021 - Identification and Authentication Failures**.
-- **Secure Headers:** Protects against various attacks, addressing **OWASP A05:2021 - Security Misconfiguration**.
-- **Improved Input Validation:** Enforces stronger credential policies and prevents certain types of injection attacks, aligning with **OWASP A03:2021 - Injection**.
-- **Secure JWTs:** Limiting token lifetime reduces the window of opportunity for token theft and replay attacks. Proper error handling prevents information leakage. This addresses **OWASP A07:2021 - Identification and Authentication Failures**.
+const router = Router()
 
-## 3. Improved Logging and Monitoring
+router.post('/alumno', validateLoginCredentials, loginAlumn)
 
-### Changes Made:
-- **Integrated `morgan`:** Added `morgan('combined')` to `src/index.js` to log all incoming HTTP requests in a standardized format.
+router.post('/profesor', validateLoginCredentials, loginTeacher)
 
-### Rationale:
-- This provides visibility into the application's activity, which is crucial for detecting and responding to security incidents. This aligns with **OWASP A09:2021 - Security Logging and Monitoring Failures** and supports the operational and maintenance processes described in **ISO/IEC 12207**.
+router.post('/administrador', validateLoginCredentials, loginAdmin)
+
+module.exports = router
+```
+
+#### Después:
+```javascript
+const { Router } = require('express')
+const rateLimit = require('express-rate-limit')
+const { validateLoginCredentials } = require('../validators/login')
+const { loginAlumn, loginTeacher, loginAdmin } = require('../controllers/login')
+
+const router = Router()
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  max: 10, // limita cada IP a 10 peticiones por ventana de tiempo
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: 'Demasiados intentos de inicio de sesión desde esta IP, por favor intente de nuevo después de 15 minutos'
+})
+
+router.post('/alumno', loginLimiter, validateLoginCredentials, loginAlumn)
+
+router.post('/profesor', loginLimiter, validateLoginCredentials, loginTeacher)
+
+router.post('/administrador', loginLimiter, validateLoginCredentials, loginAdmin)
+
+module.exports = router
+```
+
+---
+
+### Cambio 2: Validación de Entradas Mejorada
+
+- **Archivo Modificado:** `src/validators/login.js`
+- **Cambio:** Se reforzó la validación de entradas para `username` y `password` para exigir restricciones de longitud mínima y máxima (usuario: 4-20, contraseña: 8-30 caracteres).
+- **Justificación:** Impone políticas de credenciales más fuertes y previene la inserción de entradas excesivamente largas que podrían usarse en ataques de denegación de servicio o desbordamiento de búfer. Se alinea con **OWASP A03:2021 - Inyección**.
+
+#### Antes:
+```javascript
+const { check } = require('express-validator')
+const { validateResults } = require('../helpers/handleValidator')
+
+const validateLoginCredentials = [
+  check('username')
+    .exists()
+    .notEmpty(),
+  check('password')
+    .exists()
+    .notEmpty(),
+  (req, res, next) => validateResults(req, res, next)
+]
+
+module.exports = { validateLoginCredentials }
+```
+
+#### Después:
+```javascript
+const { check } = require('express-validator')
+const { validateResults } = require('../helpers/handleValidator')
+
+const validateLoginCredentials = [
+  check('username')
+    .exists()
+    .notEmpty()
+    .isLength({ min: 4, max: 20 })
+    .withMessage('El nombre de usuario debe tener entre 4 y 20 caracteres'),
+  check('password')
+    .exists()
+    .notEmpty()
+    .isLength({ min: 8, max: 30 })
+    .withMessage('La contraseña debe tener entre 8 y 30 caracteres'),
+  (req, res, next) => validateResults(req, res, next)
+]
+
+module.exports = { validateLoginCredentials }
+```
+
+---
+
+### Cambio 3: Implementación Segura de JWT
+
+- **Archivo Modificado:** `src/helpers/handleJwt.js`
+- **Cambio:** Se añadió un tiempo de expiración de 1 hora a los JWT y se mejoró el manejo de errores en la función `verifyJwt` para proporcionar mensajes de error específicos y no reveladores.
+- **Justificación:** Limitar la vida útil del token reduce el riesgo de robo y ataques de repetición. Un manejo de errores adecuado evita la fuga de información sobre el estado interno de la aplicación. Esto aborda **OWASP A07:2021 - Fallos de Identificación y Autenticación**.
+
+#### Antes:
+```javascript
+const { verify, sign } = require('jsonwebtoken')
+
+const TOKEN_SECRET = process.env.TOKEN_SIGN
+
+const createJwt = async ({ id, username, rol }) => {
+  const signUser = await sign({ id, username, rol }, TOKEN_SECRET)
+  return signUser
+}
+
+const verifyJwt = async (jwtToken) => {
+  try {
+    return await verify(jwtToken, TOKEN_SECRET)
+  } catch (e) {
+    return e
+  }
+}
+
+module.exports = { createJwt, verifyJwt }
+```
+
+#### Después:
+```javascript
+const { verify, sign, TokenExpiredError, JsonWebTokenError } = require('jsonwebtoken')
+
+const TOKEN_SECRET = process.env.TOKEN_SIGN
+
+const createJwt = async ({ id, username, rol }) => {
+  const signUser = await sign(
+    { id, username, rol },
+    TOKEN_SECRET,
+    { expiresIn: '1h' } // El token expira en 1 hora
+  )
+  return signUser
+}
+
+const verifyJwt = async (jwtToken) => {
+  try {
+    return await verify(jwtToken, TOKEN_SECRET)
+  } catch (e) {
+    if (e instanceof TokenExpiredError) {
+      throw new Error('El token ha expirado')
+    }
+    if (e instanceof JsonWebTokenError) {
+      throw new Error('Token inválido')
+    }
+    throw new Error('No se pudo verificar el token')
+  }
+}
+
+module.exports = { createJwt, verifyJwt }
+```
+
+---
+
+## 2. Mejoras Globales de Seguridad y Registro
+
+### Cambio 1: Cabeceras Seguras y Registro de Peticiones
+
+- **Archivo Modificado:** `src/index.js`
+- **Cambio:** Se integró `helmet` para establecer cabeceras HTTP seguras y `morgan` para un registro completo de las peticiones.
+- **Justificación:**
+    - **`helmet`**: Establecer cabeceras HTTP seguras es una primera línea de defensa crucial contra vulnerabilidades web comunes. Se alinea con **OWASP A05:2021 - Configuración de Seguridad Incorrecta**.
+    - **`morgan`**: Un registro adecuado es esencial para el monitoreo, la resolución de problemas y el análisis forense. Se alinea con **OWASP A09:2021 - Fallos de Registro y Monitoreo de Seguridad** y la norma **ISO/IEC 12207 (Cláusula 6.4.3.3 - Instalación y soporte de software)**.
+
+#### Antes:
+```javascript
+require('dotenv').config()
+const express = require('express')
+const cors = require('cors')
+
+const PORT = process.env.PORT ?? 3000
+
+const app = express()
+
+app.use(cors())
+
+app.use(express.json())
+
+app.use('/', require('./routes/index'))
+
+app.listen(PORT, () => {
+  console.log(`Server ready on: http://localhost:${PORT}`)
+})
+```
+
+#### Después:
+```javascript
+require('dotenv').config()
+const express = require('express')
+const cors = require('cors')
+const helmet = require('helmet')
+const morgan = require('morgan')
+
+const PORT = process.env.PORT ?? 3000
+
+const app = express()
+
+app.use(cors())
+app.use(helmet())
+app.use(morgan('combined'))
+
+app.use(express.json())
+
+app.use('/', require('./routes/index'))
+
+app.listen(PORT, () => {
+  console.log(`Server ready on: http://localhost:${PORT}`)
+})
+```
